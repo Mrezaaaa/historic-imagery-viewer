@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1955 · 1979 · Today: swipe viewer</title>
+<meta name="description" content="Swipe between a 1955 aerial photo, 1979 KH-9 Hexagon satellite imagery, and current Esri imagery.">
+<link rel="stylesheet" href="lib/leaflet.css">
+<script src="lib/leaflet.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  #map { position: absolute; inset: 0; background: #000; }
+  .leaflet-control-zoom { margin-top: 52px !important; }
+  #divider { position: absolute; top: 0; bottom: 0; width: 0; z-index: 800; pointer-events: none; }
+  #divider::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: #fff; box-shadow: 0 0 4px rgba(0,0,0,.6); }
+  #handle { position: absolute; top: 50%; left: -18px; width: 36px; height: 36px; margin-top: -18px; border-radius: 50%;
+            background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.5); cursor: ew-resize; pointer-events: auto;
+            display: flex; align-items: center; justify-content: center; font-size: 15px; color: #333; user-select: none; touch-action: none; }
+  .tag { position: absolute; top: 12px; z-index: 801; padding: 4px 8px; border-radius: 4px; background: rgba(0,0,0,.65); color: #fff; }
+  #panel { position: absolute; left: 12px; bottom: 28px; z-index: 900; background: rgba(255,255,255,.95); border-radius: 8px;
+           padding: 10px 12px; box-shadow: 0 1px 6px rgba(0,0,0,.35); }
+  #panel label { display: block; margin: 2px 0; }
+  #panel select { font: inherit; margin-left: 4px; }
+  #panel .hint { color: #555; font-size: 12px; margin-top: 6px; max-width: 250px; }
+  #coords { position: absolute; right: 12px; bottom: 28px; z-index: 900; background: rgba(255,255,255,.9); padding: 3px 8px; border-radius: 4px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="divider"><div id="handle" title="Drag to compare">◀▶</div></div>
+<div class="tag" id="tagL"></div>
+<div class="tag" id="tagR"></div>
+<div id="panel">
+  <label>Left <select id="selL"></select></label>
+  <label>Right <select id="selR"></select></label>
+  <div class="hint">Drag the white handle to swipe. Scroll or pinch to zoom.<br>Keys: <b>1</b> <b>2</b> <b>3</b> show one layer full-screen, <b>S</b> back to swipe.</div>
+</div>
+<div id="coords"></div>
+<script>
+// Modern imagery is streamed live from Esri's World Imagery service (not hosted here).
+// Optional: paste an ArcGIS Location Platform API key (restrict it to this site's URL) to use the keyed endpoint.
+const ESRI_API_KEY = "";
+const ESRI_URL = ESRI_API_KEY
+  ? "https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?token=" + ESRI_API_KEY
+  : "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+const bounds = L.latLngBounds([36.7243, 49.6298], [36.8386, 49.7764]);
+const LAYERS = {
+  "1955": { name: "1955 aerial photo", url: "tiles/1955/{z}/{x}/{y}.jpg", native: 17, attr: "1955 aerial: USGS" },
+  "1979": { name: "1979 KH-9 satellite", url: "tiles/1979/{z}/{x}/{y}.jpg", native: 17, attr: "1979 KH-9 Hexagon: USGS" },
+  "today": { name: "Today (Esri, live)", url: ESRI_URL, native: 18, attr: "Imagery © <a href=\"https://www.esri.com/\">Esri</a>, Vantor, Earthstar Geographics, and the GIS User Community", live: true }
+};
+const map = L.map("map", { minZoom: 11, maxZoom: 20, maxBounds: bounds.pad(0.3), zoomSnap: 1 });
+map.setView(bounds.getCenter(), 13);
+L.control.scale({ imperial: false }).addTo(map);
+map.attributionControl.setPrefix(false);
+
+["left", "right"].forEach(p => map.createPane(p).style.zIndex = p === "left" ? 201 : 202);
+function makeLayer(key, pane) {
+  const d = LAYERS[key];
+  return L.tileLayer(d.url, { pane, bounds: d.live ? undefined : bounds, minZoom: 11, maxNativeZoom: d.native, maxZoom: 20, attribution: d.attr, keepBuffer: 4 });
+}
+
+const selL = document.getElementById("selL"), selR = document.getElementById("selR");
+for (const [k, d] of Object.entries(LAYERS)) { selL.add(new Option(d.name, k)); selR.add(new Option(d.name, k)); }
+selL.value = "1955"; selR.value = "today";
+
+let layerL, layerR, split = 0.5, solo = null;
+function setLayers() {
+  if (layerL) map.removeLayer(layerL);
+  if (layerR) map.removeLayer(layerR);
+  layerL = makeLayer(selL.value, "left").addTo(map);
+  layerR = makeLayer(selR.value, "right").addTo(map);
+  document.getElementById("tagL").textContent = LAYERS[selL.value].name;
+  document.getElementById("tagR").textContent = LAYERS[selR.value].name;
+  updateClip();
+}
+selL.onchange = selR.onchange = () => { solo = null; setLayers(); };
+
+const divider = document.getElementById("divider"), handle = document.getElementById("handle");
+const tagL = document.getElementById("tagL"), tagR = document.getElementById("tagR");
+function updateClip() {
+  const size = map.getSize();
+  const x = Math.round(size.x * split);
+  const nw = map.containerPointToLayerPoint([0, 0]), se = map.containerPointToLayerPoint(size);
+  const cx = nw.x + x;
+  map.getPane("left").style.clip = `rect(${nw.y}px, ${cx}px, ${se.y}px, ${nw.x}px)`;
+  map.getPane("right").style.clip = `rect(${nw.y}px, ${se.x}px, ${se.y}px, ${cx}px)`;
+  divider.style.left = x + "px";
+  const hide = solo !== null;
+  divider.style.display = hide ? "none" : "";
+  tagL.style.display = split <= 0.02 ? "none" : "";
+  tagR.style.display = split >= 0.98 ? "none" : "";
+  tagL.style.left = "12px";
+  tagR.style.right = "12px";
+}
+map.on("move zoom resize viewreset", updateClip);
+
+let dragging = false;
+handle.addEventListener("pointerdown", e => { dragging = true; handle.setPointerCapture(e.pointerId); map.dragging.disable(); e.preventDefault(); });
+handle.addEventListener("pointermove", e => {
+  if (!dragging) return;
+  const r = map.getContainer().getBoundingClientRect();
+  split = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  updateClip();
+});
+handle.addEventListener("pointerup", () => { dragging = false; map.dragging.enable(); });
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  const keys = { "1": "1955", "2": "1979", "3": "today" };
+  if (keys[e.key]) { solo = keys[e.key]; selL.value = keys[e.key]; split = 1; setLayers(); }
+  if (e.key.toLowerCase() === "s") { solo = null; split = 0.5; if (selL.value === selR.value) selR.value = selL.value === "today" ? "1955" : "today"; setLayers(); }
+});
+
+const coords = document.getElementById("coords");
+map.on("mousemove", e => { coords.textContent = `${e.latlng.lat.toFixed(5)}° N, ${e.latlng.lng.toFixed(5)}° E · zoom ${map.getZoom().toFixed(1)}`; });
+
+setLayers();
+</script>
+</body>
+</html>
